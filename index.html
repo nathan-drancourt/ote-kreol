@@ -1184,7 +1184,9 @@ function showTip(tip, go){
 function runSession(cfg){
   const resume = cfg.resume || null;
   const queue = resume ? resume.pending.slice() : cfg.exercises.slice();
-  const total = resume ? resume.total : queue.length;
+  let total = resume ? resume.total : queue.length;
+  let lot = 0;
+  const pct = () => cfg.refill ? (good % 10) * 10 : Math.round(100 * good / total);
   const withHearts = cfg.hearts != null;
   let hearts = resume ? resume.hearts : (cfg.hearts ?? 0);
   let good = resume ? resume.good : 0, fautes = resume ? resume.fautes : 0;
@@ -1213,7 +1215,7 @@ function runSession(cfg){
     app.innerHTML = `
       <div class="lesson-top">
         <button class="xbtn" id="quit" aria-label="Quitter">✕</button>
-        <div class="ltrack"><span style="width:${Math.round(100 * good / total)}%"></span></div>
+        <div class="ltrack"><span style="width:${pct()}%"></span></div>
         <div class="hearts">${heartsHTML()}</div>
       </div>
       <div class="ex-area">${inner}</div>
@@ -1230,6 +1232,7 @@ function runSession(cfg){
 
   function next(){
     if (withHearts && hearts <= 0){ failScreen(); return; }
+    if (!queue.length && cfg.refill){ const lotSuivant = cfg.refill(lot++); queue.push(...lotSuivant); total += lotSuivant.length; }
     if (!queue.length){ finish(); return; }
     cur = queue.shift();
     phase = "answer";
@@ -1247,7 +1250,7 @@ function runSession(cfg){
     showResult(res.ok);
 
     app.querySelector("#checkbar").classList.add(res.ok ? "ok" : "ko");
-    app.querySelector(".ltrack span").style.width = Math.round(100 * good / total) + "%";
+    app.querySelector(".ltrack span").style.width = pct() + "%";
     app.querySelector(".hearts").innerHTML = heartsHTML();
 
     if (res.ok && res.say) speak(res.say);
@@ -1455,7 +1458,7 @@ function runSession(cfg){
             phase = "checked"; good++; state.stats.right++; sfx("ok");
             persistSession(false);
             app.querySelector("#checkbar").classList.add("ok");
-            app.querySelector(".ltrack span").style.width = Math.round(100 * good / total) + "%";
+            app.querySelector(".ltrack span").style.width = pct() + "%";
             app.querySelector("#fb").innerHTML = `<div class="fb-ic">✓</div><div><div class="fb-t">Gadiamb ! Tout lé bon.</div></div>`;
             const btn = app.querySelector("#mainbtn");
             btn.textContent = "Continuer"; btn.disabled = false; btn.onclick = next; btn.focus();
@@ -1497,7 +1500,15 @@ function runSession(cfg){
       </div>`;
     document.body.appendChild(ov);
     ov.querySelector("#stay").addEventListener("click", () => ov.remove());
-    ov.querySelector("#leave").addEventListener("click", () => { state.session = null; saveState(); ov.remove(); goTab(activeTab); });
+    if (cfg.refill){      /* session sans fin : on quitte en gardant les XP gagnés */
+      ov.querySelector("p").textContent = "Ta session s’arrête ici et tes XP sont conservés.";
+      ov.querySelector("#leave").textContent = "Terminer";
+    }
+    ov.querySelector("#leave").addEventListener("click", () => {
+      ov.remove();
+      if (cfg.refill){ finish(); return; }
+      state.session = null; saveState(); goTab(activeTab);
+    });
   }
 
   function failScreen(){
@@ -1530,7 +1541,7 @@ function runSession(cfg){
     const news = checkBadges();
     saveState();
     sfx("win");
-    const acc = Math.round(100 * total / (total + fautes));
+    const acc = cfg.refill ? Math.round(100 * good / Math.max(1, good + fautes)) : Math.round(100 * total / (total + fautes));
     app.innerHTML = `
       <div class="center-screen">
         <div class="m-big">🦎</div>
@@ -1590,6 +1601,12 @@ function renderTrain(){
       <div class="soft">${TTS_SUPPORT ? "Reconnais les mots à l’oreille (voix de synthèse)" : "Indisponible sur ce navigateur"}</div></div>
     </button>
 
+    <button class="train-card" id="t-infini">
+      <span class="t-ic">🌀</span>
+      <div class="t-body"><h3>Exercices à l’infini</h3>
+      <div class="soft">Choix, écoute, phrases à construire, saisie, associations et grammaire, sans jamais de fin. Quittez quand vous voulez.</div></div>
+    </button>
+
     <button class="train-card" id="t-endless">
       <span class="t-ic">♾️</span>
       <div class="t-body"><h3>Défi sans fin</h3>
@@ -1644,6 +1661,41 @@ function renderTrain(){
 
   app.querySelector("#t-chrono").addEventListener("click", runChrono);
   app.querySelector("#t-endless").addEventListener("click", runEndless);
+  app.querySelector("#t-infini").addEventListener("click", runInfini);
+}
+
+/* ---------- Exercices à l'infini ----------
+   La session ne se termine jamais d'elle-même : quand la file est vide, un nouveau lot est
+   fabriqué (mots faibles en priorité, tous les types d'exercices, un peu de grammaire).
+   Les lots grossissent peu à peu. Les XP sont crédités à la sortie. */
+function runInfini(){
+  const recents = [];
+  const fillsGram = GRAM_UNITS.flatMap(u => u.fills || []);
+  function lotSuivant(n){
+    const taille = Math.min(12, 8 + Math.floor(n / 3));
+    const faibles = ALLW.filter(w => { const s = state.words[w.kr]; return !s || s.s < 4; });
+    const mots = [];
+    let essais = 0;
+    while (mots.length < taille && essais++ < 400){
+      const src = (faibles.length > 10 && Math.random() < .6) ? faibles : ALLW;
+      const w = src[Math.floor(Math.random() * src.length)];
+      if (recents.includes(w.kr) || mots.includes(w)) continue;
+      mots.push(w);
+    }
+    mots.forEach(w => { recents.push(w.kr); });
+    while (recents.length > 60) recents.shift();
+    const exs = buildWordExercises(mots, ALLW, { maxBuild:3, maxType:3, maxListen:2 });
+    if (fillsGram.length) for (let i = 0; i < 2; i++){
+      exs.push({ k:"fill", f: fillsGram[Math.floor(Math.random() * fillsGram.length)] });
+    }
+    return shuffle(exs);
+  }
+  runSession({
+    exercises: lotSuivant(0), refill: lotSuivant, hearts: null,
+    doneTitle: "Bann zéksèrsis fini pou astèr !",
+    onFinish: r => r.good,          /* 1 XP par bonne réponse, sans plafond */
+    retry: renderTrain
+  });
 }
 
 /* ---------- Défi sans fin ----------
