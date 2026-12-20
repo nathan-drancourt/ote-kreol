@@ -289,6 +289,18 @@
     opacity:0; transform:translateY(6px); transition:opacity .25s, transform .25s; pointer-events:none; }
   #savepill.show{ opacity:1; transform:translateY(0); }
 
+  .auth{ position:fixed; inset:0; z-index:80; background:#fff; overflow:auto; display:flex; align-items:center; justify-content:center; padding:20px; }
+  .auth-box{ width:100%; max-width:380px; text-align:center; }
+  .auth-box .m-big{ font-size:3.2rem; }
+  .auth-box h2{ margin:8px 0 4px; }
+  .auth-box input{ width:100%; font-family:inherit; font-weight:800; font-size:1.05rem; padding:13px 14px; margin-top:10px;
+    border:2px solid var(--line); border-radius:14px; background:#F7F7F7; text-align:center; }
+  .auth-box input:focus{ outline:none; border-color:var(--blue); background:#fff; }
+  .auth-err{ color:var(--red-d); font-weight:800; font-size:.88rem; min-height:1.3em; margin-top:10px; }
+  .auth-switch{ background:none; border:none; color:var(--blue); font-weight:900; margin-top:14px; font-size:.9rem; }
+  .players{ list-style:none; margin-top:6px; }
+  .players li{ display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--line); font-weight:800; font-size:.92rem; }
+
   footer{ text-align:center; color:#AFAFAF; font-size:.78rem; padding:8px 16px 100px; }
 
   @media (prefers-reduced-motion: reduce){ *{ animation:none !important; transition:none !important; } }
@@ -694,7 +706,8 @@ const ALLW = SECTIONS.flatMap(s => s.units.filter(u => !u.gram).flatMap(u => u.l
 const TILE_POOL = ALLW.map(w => w.kr).filter(k => !k.includes(" ") && !k.includes("…"));
 
 /* ---------------- ÉTAT + SAUVEGARDE ---------------- */
-const KEY = "otekreol-full-v1";
+const KEY_BASE = "otekreol-full-v1";
+let KEY = KEY_BASE;            /* devient « otekreol-full-v1:pseudo » une fois connecté */
 const mem = {};
 const DEFAULT_STATE = {
   xp:0, streak:{ count:0, last:null }, done:{}, sound:true, tts:true,
@@ -726,6 +739,7 @@ async function loadState(){
 /* Écriture (throttlée à 1,5 s pour ne pas spammer le stockage) */
 let _lastSave = 0, _saveTimer = null;
 function writeSave(){
+  if (!currentUser) return;        /* jamais d'écriture sans compte : on protégerait mal l'ancienne sauvegarde */
   _lastSave = Date.now();
   mem[KEY] = state;
   const raw = JSON.stringify(state);
@@ -740,6 +754,7 @@ function saveState(){
 }
 function flushSave(){
   if (_saveTimer){ clearTimeout(_saveTimer); _saveTimer = null; }
+  if (!currentUser) return;
   _lastSave = Date.now();
   mem[KEY] = state;
   const raw = JSON.stringify(state);
@@ -839,7 +854,11 @@ const BADGES = [
   { id:"pf",  e:"💎", n:"San fot",        d:"Une leçon sans aucune faute",     f:() => !!state.flags.perfect },
   { id:"w50", e:"📚", n:"50 mo dann tèt", d:"Maîtrise 50 mots (force ≥ 3)",    f:() => learnedCount() >= 50 },
   { id:"w120",e:"🧠", n:"120 mo !",       d:"Maîtrise 120 mots",               f:() => learnedCount() >= 120 },
-  { id:"ch15",e:"⏱️", n:"Rapid mèm !",    d:"15 bonnes réponses au Défi chrono", f:() => !!state.flags.chrono15 }
+  { id:"ch15",e:"⏱️", n:"Rapid mèm !",    d:"15 bonnes réponses au Défi chrono", f:() => !!state.flags.chrono15 },
+  { id:"lv10",e:"🌟", n:"Niveau 10",      d:"Atteins le niveau 10",            f:() => levelInfo().n >= 10 },
+  { id:"lv20",e:"🌠", n:"Niveau 20",      d:"Atteins le niveau 20",            f:() => levelInfo().n >= 20 },
+  { id:"en25",e:"♾️", n:"San fin",        d:"25 bonnes réponses d’affilée au Défi sans fin", f:() => (state.flags.endlessBest || 0) >= 25 },
+  { id:"en100",e:"🚀", n:"Pa pou arèt",   d:"100 bonnes réponses d’affilée au Défi sans fin", f:() => (state.flags.endlessBest || 0) >= 100 }
 ];
 function checkBadges(){
   const news = [];
@@ -850,15 +869,25 @@ function checkBadges(){
 }
 
 /* ---------------- NIVEAUX ---------------- */
+/* Niveaux sans fin : les 10 premiers sont fixes, les suivants s'allongent de 100 XP à chaque fois */
 const LEVELS = [0,30,80,160,280,450,700,1000,1400,1900];
 const TITLES = ["Débitan","Ti marmay","Marmay lékol","Zenn kozèr","Kozèr","Gran kozèr","Dalon kréol","Gramoun","Zarboutan","Mèt kréol"];
+const TITLES_HAUT = ["Mèt kréol","Gran mèt","Sage kréol","Dalon La Rénion","Lédjann","Zarboutan lédjann"];
+function levelStart(n){            /* XP nécessaire pour atteindre le niveau n (n ≥ 1) */
+  if (n <= LEVELS.length) return LEVELS[n-1];
+  const k = n - LEVELS.length;      /* nombre de niveaux au-delà du dixième */
+  return LEVELS[LEVELS.length-1] + 500*k + 50*k*(k+1);
+}
+function levelTitle(n){
+  if (n <= TITLES.length) return TITLES[n-1];
+  const t = TITLES_HAUT[Math.min(TITLES_HAUT.length-1, Math.floor((n - TITLES.length) / 5))];
+  return t + " ★" + (n - TITLES.length);
+}
 function levelInfo(){
-  let l = 0;
-  while (l + 1 < LEVELS.length && state.xp >= LEVELS[l+1]) l++;
-  const next = LEVELS[l+1];
-  return { n:l+1, title:TITLES[l],
-           pct: next ? Math.round(100 * (state.xp - LEVELS[l]) / (next - LEVELS[l])) : 100,
-           next };
+  let n = 1;
+  while (state.xp >= levelStart(n+1)) n++;
+  const a = levelStart(n), b = levelStart(n+1);
+  return { n, title:levelTitle(n), pct:Math.round(100 * (state.xp - a) / (b - a)), next:b };
 }
 
 /* ---------------- PETITS OUTILS ---------------- */
@@ -1561,6 +1590,12 @@ function renderTrain(){
       <div class="soft">${TTS_SUPPORT ? "Reconnais les mots à l’oreille (voix de synthèse)" : "Indisponible sur ce navigateur"}</div></div>
     </button>
 
+    <button class="train-card" id="t-endless">
+      <span class="t-ic">♾️</span>
+      <div class="t-body"><h3>Défi sans fin</h3>
+      <div class="soft">Pas de limite : chaque palier va plus vite et devient plus piégeux${state.flags.endlessBest ? " · record : " + state.flags.endlessBest : ""}</div></div>
+    </button>
+
     <button class="train-card" id="t-chrono">
       <span class="t-ic">⏱️</span>
       <div class="t-body"><h3>Défi chrono</h3>
@@ -1608,6 +1643,120 @@ function renderTrain(){
   });
 
   app.querySelector("#t-chrono").addEventListener("click", runChrono);
+  app.querySelector("#t-endless").addEventListener("click", runEndless);
+}
+
+/* ---------- Défi sans fin ----------
+   Aucune fin programmée : on enchaîne les questions tant qu'il reste des cœurs.
+   Tous les 10 bons coups, un nouveau palier : moins de temps et des choix plus proches. */
+function runEndless(){
+  document.body.classList.add("in-lesson");
+  let streak = 0, best = 0, hearts = 3, ended = false, answered = false;
+  let timerId = null, deadline = 0, tLimit = 0;
+  const recents = [];
+  const palier = () => 1 + Math.floor(streak / 10);
+  const limite = () => Math.max(4, 16 - 2 * palier());
+
+  function pickWord(){
+    const faibles = ALLW.filter(w => { const s = state.words[w.kr]; return !s || s.s < 3; });
+    let w, essais = 0;
+    do {
+      const src = (palier() >= 2 && faibles.length && Math.random() < .5) ? faibles : ALLW;
+      w = src[Math.floor(Math.random() * src.length)];
+    } while (recents.includes(w.kr) && ++essais < 20);
+    recents.push(w.kr); if (recents.length > 25) recents.shift();
+    return w;
+  }
+  function makeHard(w){
+    const q = makeChoose(w, ALLW);
+    if (palier() < 3) return q;
+    /* paliers élevés : mauvaises réponses de longueur voisine, donc plus trompeuses */
+    const dir = q.dir, ln = x => (dir === "kr" ? x.kr : x.fr).length;
+    const proches = shuffle(ALLW.filter(x => x.kr !== w.kr && Math.abs(ln(x) - ln(w)) <= 3)).slice(0, 3);
+    if (proches.length === 3) q.options = shuffle([w, ...proches]);
+    return q;
+  }
+  function fin(){
+    if (ended) return;
+    ended = true; clearInterval(timerId); window.__key = null;
+    state.flags.endlessBest = Math.max(state.flags.endlessBest || 0, best);
+    const gain = best + 5 * (palier() - 1);
+    addXP(gain); bumpStreak();
+    const news = checkBadges();
+    saveState(); sfx("win");
+    const lv = levelInfo();
+    app.innerHTML = `
+      <div class="center-screen">
+        <div class="m-big">♾️</div>
+        <h2>Pa pou arèt, mé sa fini pou astèr !</h2>
+        <div class="rescards">
+          <div class="rescard" style="--rc:var(--orange)"><span>MEILLEURE SÉRIE</span><b>${best}</b></div>
+          <div class="rescard" style="--rc:var(--purple-d)"><span>PALIER</span><b>${palier()}</b></div>
+          <div class="rescard" style="--rc:var(--gold-d)"><span>XP GAGNÉ</span><b>+${gain}</b></div>
+        </div>
+        <p class="soft" style="margin:8px 0">Record : <b>${state.flags.endlessBest}</b> · Niveau ${lv.n} · ${esc(lv.title)}</p>
+        ${news.length ? `<div class="newbadges">${news.map(b => `<span class="badgechip">${b.e} ${esc(b.n)}</span>`).join("")}</div>` : ""}
+        <button class="btn-duo" id="again">Rejouer</button>
+        <button class="btn-duo white" id="back" style="margin-left:10px">Retour</button>
+      </div>`;
+    app.querySelector("#again").addEventListener("click", runEndless);
+    app.querySelector("#back").addEventListener("click", () => goTab("train"));
+  }
+  function perdreCoeur(){
+    hearts--; streak = 0; sfx("ko");
+    state.stats.wrong++;
+  }
+  function question(){
+    if (ended) return;
+    answered = false;
+    const q = makeHard(pickWord());
+    const demandeKreol = q.dir === "kr";
+    tLimit = limite() * 1000; deadline = Date.now() + tLimit;
+    app.innerHTML = `
+      <div class="lesson-top">
+        <button class="xbtn" id="quit" aria-label="Quitter">✕</button>
+        <div class="ltrack"><span id="tbar" style="width:100%;background:var(--orange)"></span></div>
+        <div class="timer" id="hearts">${"❤️".repeat(Math.max(0, hearts))}</div>
+      </div>
+      <div class="ex-area">
+        <p class="soft" style="text-align:center">Palier <b>${palier()}</b> · série <b>${streak}</b> · record <b>${Math.max(best, state.flags.endlessBest || 0)}</b></p>
+        <h2 class="ex-title">${demandeKreol ? "An kréol :" : "An fransé :"} <b>${esc(demandeKreol ? q.w.fr : q.w.kr)}</b></h2>
+        <div class="options">
+          ${q.options.map((o,i) => `<button class="option" data-i="${i}"><span class="okey">${i+1}</span>${esc(demandeKreol ? o.kr : o.fr)}</button>`).join("")}
+        </div>
+      </div>`;
+    app.querySelector("#quit").addEventListener("click", fin);
+    const opts = app.querySelectorAll(".option");
+    const bar = app.querySelector("#tbar");
+    clearInterval(timerId);
+    timerId = setInterval(() => {
+      const reste = deadline - Date.now();
+      if (bar) bar.style.width = Math.max(0, 100 * reste / tLimit) + "%";
+      if (reste <= 0) answer(-1);
+    }, 100);
+    function answer(i){
+      if (ended || answered) return;
+      answered = true; clearInterval(timerId);
+      const ok = i >= 0 && q.options[i].kr === q.w.kr;
+      bumpWord(q.w.kr, ok);
+      if (ok){
+        streak++; best = Math.max(best, streak); state.stats.right++; sfx("match");
+        if (streak % 10 === 0){ sfx("ok"); if (hearts < 3) hearts++; }
+      } else perdreCoeur();
+      saveState();
+      opts.forEach((o,j) => {
+        o.disabled = true;
+        if (q.options[j].kr === q.w.kr) o.classList.add("right");
+        else if (j === i) o.classList.add("wrongsel");
+      });
+      const hb = app.querySelector("#hearts"); if (hb) hb.textContent = "❤️".repeat(Math.max(0, hearts));
+      if (hearts <= 0) setTimeout(fin, 900);
+      else setTimeout(question, ok ? 300 : 800);
+    }
+    opts.forEach((o,i) => o.addEventListener("click", () => answer(i)));
+    window.__key = e => { if (/^[1-4]$/.test(e.key) && opts[e.key-1] && !opts[e.key-1].disabled) answer(Number(e.key)-1); };
+  }
+  question();
 }
 
 /* ---------- Défi chrono ---------- */
@@ -1838,7 +1987,7 @@ function renderProf(){
       <div class="av">🦎</div>
       <div style="flex:1">
         <h2>Niveau ${lv.n} · ${esc(lv.title)}</h2>
-        <div class="soft">${state.xp} XP${lv.next ? " · prochain niveau à " + lv.next + " XP" : " · niveau maximum !"}</div>
+        <div class="soft">${esc(currentUser || "Invité")} · ${state.xp} XP · niveau suivant à ${lv.next} XP</div>
         <div class="lvlbar"><span style="width:${lv.pct}%"></span></div>
       </div>
     </div>
@@ -1862,6 +2011,13 @@ function renderProf(){
           </div>`).join("")}
       </div>
     </div>
+
+    <div class="card">
+      <h3>👤 Compte</h3>
+      <p class="soft">Connecté en tant que <b>${esc(currentUser || "Invité")}</b>. Ta progression est liée à ce compte.</p>
+      <button class="btn-duo white wide" id="logout" style="margin-top:12px">Se déconnecter</button>
+    </div>
+    ${playersHTML()}
 
     <div class="card">
       <h3>💾 Sauvegarde</h3>
@@ -1896,6 +2052,7 @@ function renderProf(){
       <button class="btn-duo red wide" id="reset" style="margin-top:14px">Tout réinitialiser</button>
     </div>`;
 
+  app.querySelector("#logout").addEventListener("click", logout);
   app.querySelector("#goalsel").addEventListener("change", e => { state.goal = Number(e.target.value); saveState(); });
   app.querySelector("#sw-sound").addEventListener("click", () => { state.sound = !state.sound; saveState(); renderProf(); refreshStats(); });
   const swt = app.querySelector("#sw-tts");
@@ -1943,8 +2100,121 @@ function renderProf(){
   });
 }
 
+/* ============================================================
+   COMPTES (simples, enregistrés dans ce navigateur)
+   Pseudo + code à 4 chiffres. Chaque compte a sa propre progression.
+   Ce n'est pas une sécurité forte : rien n'est envoyé sur un serveur.
+   ============================================================ */
+const USERS_KEY = "otekreol-users-v1", SESSION_KEY = "otekreol-session-v1", LEGACY_KEY = "otekreol-legacy-claimed";
+let currentUser = null;
+const lsGet = k => { try{ return HAS_LS ? localStorage.getItem(k) : (mem["__"+k] ?? null); }catch(e){ return null; } };
+const lsSet = (k,v) => { try{ if (HAS_LS) localStorage.setItem(k, v); else mem["__"+k] = v; }catch(e){} };
+const lsDel = k => { try{ if (HAS_LS) localStorage.removeItem(k); else delete mem["__"+k]; }catch(e){} };
+function readUsers(){ try{ return JSON.parse(lsGet(USERS_KEY) || "{}") || {}; }catch(e){ return {}; } }
+function writeUsers(u){ lsSet(USERS_KEY, JSON.stringify(u)); }
+async function hashPin(pseudo, pin, salt){
+  const data = new TextEncoder().encode(salt + ":" + pseudo.toLowerCase() + ":" + pin);
+  if (window.crypto && crypto.subtle){
+    const h = await crypto.subtle.digest("SHA-256", data);
+    return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2,"0")).join("");
+  }
+  let h = 5381; for (const b of data) h = ((h << 5) + h + b) >>> 0;
+  return "f" + h;
+}
+function userKey(pseudo){ return KEY_BASE + ":" + pseudo.toLowerCase(); }
+function xpOfUser(pseudo){
+  try{ const r = lsGet(userKey(pseudo)); return r ? (JSON.parse(r).xp || 0) : 0; }catch(e){ return 0; }
+}
+function levelOfXp(xp){ const save = state.xp; state.xp = xp; const n = levelInfo().n; state.xp = save; return n; }
+
+async function enter(pseudo){
+  if (_saveTimer){ clearTimeout(_saveTimer); _saveTimer = null; }
+  currentUser = pseudo;
+  KEY = userKey(pseudo);
+  lsSet(SESSION_KEY, pseudo);
+  state = freshState();
+  await loadState();
+  const ov = document.getElementById("auth"); if (ov) ov.remove();
+  refreshStats();
+  goTab("path");
+  maybeResume();
+}
+function logout(){
+  flushSave();
+  lsDel(SESSION_KEY);
+  currentUser = null; KEY = KEY_BASE; state = freshState();
+  document.body.classList.remove("in-lesson");
+  window.__key = null;
+  refreshStats();
+  showAuth();
+}
+
+function showAuth(mode){
+  const old = document.getElementById("auth"); if (old) old.remove();
+  const users = readUsers();
+  mode = mode || (Object.keys(users).length ? "login" : "register");
+  const reg = mode === "register";
+  const ov = document.createElement("div");
+  ov.className = "auth"; ov.id = "auth";
+  ov.innerHTML = `
+    <form class="auth-box" autocomplete="off">
+      <div class="m-big">🦎</div>
+      <h2>${reg ? "Crée ton compte" : "Bon retour !"}</h2>
+      <p class="soft">${reg ? "Un pseudo et un code à 4 chiffres suffisent pour suivre ton niveau." : "Entre ton pseudo et ton code pour retrouver ta progression."}</p>
+      <input id="a-pseudo" placeholder="Pseudo (3 à 16 caractères)" maxlength="16" autocapitalize="off" aria-label="Pseudo">
+      <input id="a-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="Code à 4 chiffres" aria-label="Code à 4 chiffres">
+      ${reg ? `<input id="a-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="Répète le code" aria-label="Répète le code">` : ""}
+      <div class="auth-err" id="a-err" role="alert"></div>
+      <button class="btn-duo wide" type="submit" style="margin-top:6px">${reg ? "Créer mon compte" : "Me connecter"}</button>
+      <button class="auth-switch" type="button" id="a-switch">${reg ? "J’ai déjà un compte" : "Créer un nouveau compte"}</button>
+      <p class="soft" style="margin-top:14px;font-size:.8rem">Les comptes sont gardés dans ce navigateur, sur cet appareil. Pour changer d’appareil, utilise l’export dans Profil.</p>
+    </form>`;
+  document.body.appendChild(ov);
+  const err = msg => { ov.querySelector("#a-err").textContent = msg; };
+  ov.querySelector("#a-switch").addEventListener("click", () => showAuth(reg ? "login" : "register"));
+  ov.querySelector("#a-pseudo").focus();
+  ov.querySelector("form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const pseudo = ov.querySelector("#a-pseudo").value.trim();
+    const pin = ov.querySelector("#a-pin").value;
+    const id = pseudo.toLowerCase();
+    if (!/^[A-Za-z0-9_-]{3,16}$/.test(pseudo)) return err("Pseudo : 3 à 16 lettres sans accent, chiffres, _ ou -.");
+    if (!/^\d{4}$/.test(pin)) return err("Le code doit contenir exactement 4 chiffres.");
+    const all = readUsers();
+    if (reg){
+      if (ov.querySelector("#a-pin2").value !== pin) return err("Les deux codes sont différents.");
+      if (all[id]) return err("Ce pseudo existe déjà. Choisis-en un autre ou connecte-toi.");
+      const salt = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      all[id] = { pseudo, salt, hash: await hashPin(pseudo, pin, salt), created: todayStr() };
+      writeUsers(all);
+      /* Première personne à créer un compte : on lui rattache la progression d'avant les comptes */
+      const ancienne = lsGet(KEY_BASE);
+      if (ancienne && !lsGet(LEGACY_KEY) && !lsGet(userKey(pseudo))){
+        lsSet(userKey(pseudo), ancienne); lsSet(LEGACY_KEY, pseudo);
+      }
+      await enter(pseudo);
+    } else {
+      const u = all[id];
+      if (!u || (await hashPin(u.pseudo, pin, u.salt)) !== u.hash) return err("Pseudo ou code incorrect.");
+      await enter(u.pseudo);
+    }
+  });
+}
+
+function playersHTML(){
+  const us = Object.values(readUsers());
+  if (us.length < 2) return "";
+  const rows = us.map(u => ({ p:u.pseudo, xp: u.pseudo.toLowerCase() === (currentUser||"").toLowerCase() ? state.xp : xpOfUser(u.pseudo) }))
+    .sort((a,b) => b.xp - a.xp)
+    .map(r => `<li><span>${esc(r.p)}</span><span>Niv. ${levelOfXp(r.xp)} · ${r.xp} XP</span></li>`).join("");
+  return `<div class="card"><h3>👥 Joueurs sur cet appareil</h3><ul class="players">${rows}</ul></div>`;
+}
+
 /* ---------------- Démarrage ---------------- */
-loadState().then(() => { refreshStats(); renderPath(); maybeResume(); });
+(async function boot(){
+  const s = lsGet(SESSION_KEY), u = s && readUsers()[s.toLowerCase()];
+  if (u) await enter(u.pseudo); else showAuth();
+})();
 </script>
 </body>
 </html>
