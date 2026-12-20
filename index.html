@@ -727,7 +727,10 @@ function addInfChapter(){
 /* Garde toujours au moins un chapitre d'avance une fois le Gran Final terminé */
 function ensureInfini(){
   let cur = currentIdx();
-  if (cur !== -1 && cur < STATIC_LEN) return;
+  if (cur !== -1 && cur < STATIC_LEN){        /* parcours de base pas fini : on montre déjà la suite (verrouillée) */
+    while (INF.length < 2) addInfChapter();
+    return;
+  }
   while (cur === -1 || !INF.length || cur >= INF[INF.length-1].debut){
     addInfChapter();
     cur = currentIdx();
@@ -1088,6 +1091,7 @@ function renderPath(){
     for (let k = 0; k < 5; k++){ html += nodeHTML(LESSONS[li], li, flatIdx, cur); li++; flatIdx++; }
     html += `</div>`;
   }
+  html += `<p class="soft" style="text-align:center;padding:18px 12px 30px">♾️ Le parcours ne s’arrête jamais : un nouveau chapitre apparaît dès que vous terminez le précédent.</p>`;
 
   app.innerHTML = html;
   app.querySelectorAll("[data-lesson]").forEach(btn => {
@@ -2109,7 +2113,7 @@ function renderProf(){
       <div class="statbox"><b>🔥 ${state.streak.count}</b><span>Série (jours)</span></div>
       <div class="statbox"><b>⚡ ${state.xp}</b><span>XP total</span></div>
       <div class="statbox"><b>📚 ${learnedCount()}</b><span>Mots maîtrisés</span></div>
-      <div class="statbox"><b>⭐ ${INF.length ? doneCount() + " ♾️" : doneCount() + "/" + LESSONS.length}</b><span>Leçons finies</span></div>
+      <div class="statbox"><b>⭐ ${doneCount()}/∞</b><span>Leçons finies</span></div>
       <div class="statbox"><b>🎯 ${acc}%</b><span>Précision</span></div>
     </div>
 
