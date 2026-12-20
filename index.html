@@ -795,20 +795,25 @@ function writeSave(){
   if (HAS_LS){ try{ localStorage.setItem(KEY, raw); }catch(e){} }
   try{ if (window.storage) window.storage.set(KEY, raw); }catch(e){}
   showSavePill();
+  cloudPushSoon();
 }
 function saveState(){
   const wait = 1500 - (Date.now() - _lastSave);
   if (wait <= 0){ writeSave(); }
   else if (!_saveTimer){ _saveTimer = setTimeout(() => { _saveTimer = null; writeSave(); }, wait); }
 }
-function flushSave(){
+function flushLocal(){
   if (_saveTimer){ clearTimeout(_saveTimer); _saveTimer = null; }
-  if (!currentUser) return;
+  if (!currentUser) return false;
   _lastSave = Date.now();
   mem[KEY] = state;
   const raw = JSON.stringify(state);
   if (HAS_LS){ try{ localStorage.setItem(KEY, raw); }catch(e){} }
   try{ if (window.storage) window.storage.set(KEY, raw); }catch(e){}
+  return true;
+}
+function flushSave(){
+  if (flushLocal()) cloudPush(true);
 }
 window.addEventListener("beforeunload", flushSave);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSave(); });
@@ -2132,6 +2137,7 @@ function renderProf(){
     <div class="card">
       <h3>👤 Compte</h3>
       <p class="soft">Connecté en tant que <b>${esc(currentUser || "Invité")}</b>. Ta progression est liée à ce compte.</p>
+      <p class="soft" style="margin-top:6px">${cloudLabel()}</p>
       <button class="btn-duo white wide" id="logout" style="margin-top:12px">Se déconnecter</button>
       <button class="btn-duo white wide" id="chgpin" style="margin-top:10px">Changer mon code</button>
     </div>
@@ -2220,15 +2226,97 @@ function renderProf(){
 }
 
 /* ============================================================
-   COMPTES (simples, enregistrés dans ce navigateur)
-   Pseudo + code à 4 chiffres. Chaque compte a sa propre progression.
-   Ce n'est pas une sécurité forte : rien n'est envoyé sur un serveur.
+   COMPTES (pseudo + code à 4 chiffres)
+   Chaque compte a sa propre progression, gardée dans ce navigateur
+   et sauvegardée en ligne (Supabase) pour la retrouver sur un autre appareil.
+   Ce n'est pas une sécurité forte : le code n'a que 4 chiffres (5 essais, puis verrou de 15 min).
    ============================================================ */
 const USERS_KEY = "otekreol-users-v1", SESSION_KEY = "otekreol-session-v1", LEGACY_KEY = "otekreol-legacy-claimed";
 let currentUser = null;
 const lsGet = k => { try{ return HAS_LS ? localStorage.getItem(k) : (mem["__"+k] ?? null); }catch(e){ return null; } };
 const lsSet = (k,v) => { try{ if (HAS_LS) localStorage.setItem(k, v); else mem["__"+k] = v; }catch(e){} };
 const lsDel = k => { try{ if (HAS_LS) localStorage.removeItem(k); else delete mem["__"+k]; }catch(e){} };
+/* ---- Sauvegarde en ligne (Supabase, fonctions ote_*) ---- */
+const CLOUD_URL = "https://fdtwdevxxlslaqozeeqy.supabase.co/rest/v1/rpc/";
+const CLOUD_KEY = "sb_publishable_4-ybWwEjOHsH7pxHFJ9uPA_V2L_usnd";   /* clé publique : elle ne donne accès qu'aux fonctions ote_* */
+const CLOUDPIN_KEY = "otekreol-cloudpin-v1";
+let cloudOK = null, _cloudReady = false, _cloudTimer = null, _cloudBusy = false;
+async function cloudCall(fn, args, keepalive){
+  let t = null;
+  try{
+    const ctl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    if (ctl) t = setTimeout(() => ctl.abort(), 9000);
+    const r = await fetch(CLOUD_URL + fn, {
+      method:"POST", headers:{ "apikey":CLOUD_KEY, "Content-Type":"application/json" },
+      body:JSON.stringify(args), keepalive:!!keepalive, signal: ctl ? ctl.signal : undefined
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  }catch(e){ return null; }
+  finally{ if (t) clearTimeout(t); }
+}
+function setCloudPin(pseudo, pin){ lsSet(CLOUDPIN_KEY, JSON.stringify({ p:pseudo.toLowerCase(), c:pin })); }
+function getCloudPin(pseudo){
+  try{ const o = JSON.parse(lsGet(CLOUDPIN_KEY) || "null"); return (o && pseudo && o.p === pseudo.toLowerCase()) ? o.c : null; }
+  catch(e){ return null; }
+}
+/* Relie le compte à la sauvegarde en ligne : connexion, sinon création si le pseudo est libre */
+async function cloudLink(pseudo, pin){
+  const r = await cloudCall("ote_login", { p_pseudo:pseudo, p_code:pin });
+  if (!r) return { st:"offline" };
+  if (r.ok) return { st:"ok", data:r.data };
+  if (r.error === "compte_verrouille") return { st:"locked" };
+  const g = await cloudCall("ote_register", { p_pseudo:pseudo, p_code:pin });
+  if (!g) return { st:"offline" };
+  if (g.ok) return { st:"ok", data:{} };
+  return { st:"conflict" };
+}
+/* Prend la progression en ligne si elle est plus avancée, sinon envoie la locale */
+function adoptRemote(d){
+  const local = (state && state.xp) || 0;
+  if (d && typeof d.xp === "number" && d.xp > local){
+    state = Object.assign(freshState(), d);
+    flushLocal();
+    return true;
+  }
+  if (local > ((d && d.xp) || 0)) cloudPush();
+  return false;
+}
+async function cloudPull(){
+  if (!currentUser) return;
+  const pin = getCloudPin(currentUser); if (!pin) return;
+  const me = currentUser;
+  const r = await cloudCall("ote_login", { p_pseudo:me, p_code:pin });
+  if (me !== currentUser) return;
+  if (!r){ cloudOK = false; return; }
+  if (!r.ok){
+    cloudOK = false;
+    if (r.error === "identifiants_invalides"){
+      lsDel(CLOUDPIN_KEY);
+      infoModal("🔑","Code modifié ailleurs","Ton code a changé sur un autre appareil. Déconnecte-toi puis reconnecte-toi avec le nouveau code pour relancer la sauvegarde en ligne.");
+    }
+    return;
+  }
+  cloudOK = true; _cloudReady = true;
+  if (adoptRemote(r.data)){ resetInfini(); refreshStats(); if (!document.getElementById("auth")) goTab("path"); }
+}
+function cloudPushSoon(){
+  if (!currentUser || !getCloudPin(currentUser) || _cloudTimer) return;
+  _cloudTimer = setTimeout(() => { _cloudTimer = null; cloudPush(); }, 6000);
+}
+async function cloudPush(keepalive){
+  if (!currentUser) return;
+  const pin = getCloudPin(currentUser); if (!pin) return;
+  if (_cloudTimer){ clearTimeout(_cloudTimer); _cloudTimer = null; }
+  if (!_cloudReady){ if (_cloudBusy) return; _cloudBusy = true; try{ await cloudPull(); } finally { _cloudBusy = false; } if (!_cloudReady) return; }
+  const r = await cloudCall("ote_save", { p_pseudo:currentUser, p_code:pin, p_data:state }, keepalive);
+  cloudOK = !!(r && r.ok);
+}
+function cloudLabel(){
+  if (!currentUser || !getCloudPin(currentUser)) return "☁️ Sauvegarde en ligne inactive : déconnecte-toi puis reconnecte-toi avec ton code pour l’activer.";
+  if (cloudOK === false) return "☁️ Hors connexion : ta progression sera renvoyée en ligne dès que possible.";
+  return "☁️ Ta progression est aussi sauvegardée en ligne : retrouve-la sur n’importe quel appareil avec ton pseudo et ton code.";
+}
 function readUsers(){ try{ return JSON.parse(lsGet(USERS_KEY) || "{}") || {}; }catch(e){ return {}; } }
 function writeUsers(u){ lsSet(USERS_KEY, JSON.stringify(u)); }
 async function hashPin(pseudo, pin, salt){
@@ -2246,18 +2334,34 @@ function xpOfUser(pseudo){
 }
 function levelOfXp(xp){ const save = state.xp; state.xp = xp; const n = levelInfo().n; state.xp = save; return n; }
 
-async function enter(pseudo){
+async function enter(pseudo, pin){
   if (_saveTimer){ clearTimeout(_saveTimer); _saveTimer = null; }
+  if (_cloudTimer){ clearTimeout(_cloudTimer); _cloudTimer = null; }
   currentUser = pseudo;
   KEY = userKey(pseudo);
   lsSet(SESSION_KEY, pseudo);
   state = freshState();
+  _cloudReady = false; cloudOK = null;
   await loadState();
+  let notice = null;
+  if (pin){
+    /* connexion avec le code : on relie le compte à la sauvegarde en ligne (5 s max) */
+    const L = await Promise.race([cloudLink(pseudo, pin), new Promise(r => setTimeout(() => r({ st:"offline" }), 5000))]);
+    if (L.st === "ok"){ setCloudPin(pseudo, pin); cloudOK = true; _cloudReady = true; adoptRemote(L.data); }
+    else {
+      cloudOK = false;
+      lsDel(CLOUDPIN_KEY);
+      if (L.st === "conflict") notice = ["☁️","Sauvegarde en ligne indisponible","Le pseudo « " + pseudo + " » existe déjà en ligne avec un autre code. Ta progression reste sur cet appareil. Pour la sauvegarder en ligne, crée un compte avec un autre pseudo."];
+    }
+  } else if (getCloudPin(pseudo)){
+    cloudPull();                   /* session restaurée : synchronisation en arrière-plan */
+  }
   resetInfini();                   /* les chapitres sans fin dépendent de la progression du compte */
   const ov = document.getElementById("auth"); if (ov) ov.remove();
   refreshStats();
   goTab("path");
   maybeResume();
+  if (notice) infoModal(notice[0], notice[1], notice[2]);
 }
 function changePinModal(){
   const m = document.createElement("div");
@@ -2283,6 +2387,12 @@ function changePinModal(){
     if (!u) return err("Aucun compte connecté.");
     if (!/^\d{4}$/.test(nouveau)) return err("Le nouveau code doit contenir 4 chiffres.");
     if ((await hashPin(u.pseudo, ancien, u.salt)) !== u.hash) return err("Le code actuel est incorrect.");
+    if (getCloudPin(currentUser)){
+      const r = await cloudCall("ote_change_code", { p_pseudo:currentUser, p_old:ancien, p_new:nouveau });
+      if (!r) return err("Connexion impossible : le code doit aussi être changé en ligne. Réessaie avec du réseau.");
+      if (!r.ok) return err(r.error === "compte_verrouille" ? "Trop d’essais. Réessaie dans 15 minutes." : "Le code actuel est incorrect.");
+      setCloudPin(currentUser, nouveau);
+    }
     u.hash = await hashPin(u.pseudo, nouveau, u.salt);
     writeUsers(all); m.remove();
     infoModal("✅","Code modifié","Utilise ton nouveau code à la prochaine connexion.");
@@ -2290,7 +2400,9 @@ function changePinModal(){
 }
 function logout(){
   flushSave();
-  lsDel(SESSION_KEY);
+  lsDel(SESSION_KEY); lsDel(CLOUDPIN_KEY);
+  if (_cloudTimer){ clearTimeout(_cloudTimer); _cloudTimer = null; }
+  _cloudReady = false; cloudOK = null;
   currentUser = null; KEY = KEY_BASE; state = freshState();
   document.body.classList.remove("in-lesson");
   window.__key = null;
@@ -2317,7 +2429,7 @@ function showAuth(mode){
       <button class="btn-duo wide" type="submit" style="margin-top:6px">${reg ? "Créer mon compte" : "Me connecter"}</button>
       <button class="auth-switch" type="button" id="a-switch">${reg ? "J’ai déjà un compte" : "Créer un nouveau compte"}</button>
       ${reg ? "" : `<button class="auth-switch" type="button" id="a-forgot" style="display:block;margin:6px auto 0">Code oublié ?</button>`}
-      <p class="soft" style="margin-top:14px;font-size:.8rem">Les comptes sont gardés dans ce navigateur, sur cet appareil. Pour changer d’appareil, utilise l’export dans Profil.</p>
+      <p class="soft" style="margin-top:14px;font-size:.8rem">Ta progression est sauvegardée en ligne avec ton pseudo et ton code : tu la retrouves sur tous tes appareils. Sans connexion, elle reste sur cet appareil.</p>
     </form>`;
   document.body.appendChild(ov);
   const err = msg => { ov.querySelector("#a-err").textContent = msg; };
@@ -2334,7 +2446,7 @@ function showAuth(mode){
       <div class="modal" role="dialog" aria-modal="true">
         <div class="m">🔑</div>
         <h3>Code oublié ?</h3>
-        <p>Il n’existe aucun moyen de retrouver un code, car rien n’est envoyé sur un serveur. Tu peux supprimer le compte « ${esc(u.pseudo)} » <b>et sa progression</b> pour le recréer avec un nouveau code.</p>
+        <p>Il n’existe aucun moyen de retrouver un code. Tu peux supprimer le compte « ${esc(u.pseudo)} » <b>et sa progression sur cet appareil</b>. S’il est aussi sauvegardé en ligne, ce pseudo reste réservé : crée alors un compte avec un autre pseudo.</p>
         <div class="btns">
           <button class="btn-duo white" id="no">Annuler</button>
           <button class="btn-duo red" id="yes">Supprimer ce compte</button>
@@ -2362,6 +2474,8 @@ function showAuth(mode){
     if (reg){
       if (ov.querySelector("#a-pin2").value !== pin) return err("Les deux codes sont différents.");
       if (all[id]) return err("Ce pseudo existe déjà. Choisis-en un autre ou connecte-toi.");
+      const g = await cloudCall("ote_register", { p_pseudo:pseudo, p_code:pin });
+      if (g && !g.ok) return err(g.error === "pseudo_pris" ? "Ce pseudo existe déjà. Choisis-en un autre ou connecte-toi." : g.error === "inscriptions_fermees" ? "Les inscriptions sont fermées pour le moment." : "Pseudo ou code invalide.");
       const salt = Math.random().toString(36).slice(2) + Date.now().toString(36);
       all[id] = { pseudo, salt, hash: await hashPin(pseudo, pin, salt), created: todayStr() };
       writeUsers(all);
@@ -2370,11 +2484,22 @@ function showAuth(mode){
       if (ancienne && !lsGet(LEGACY_KEY) && !lsGet(userKey(pseudo))){
         lsSet(userKey(pseudo), ancienne); lsSet(LEGACY_KEY, pseudo);
       }
-      await enter(pseudo);
+      await enter(pseudo, g && g.ok ? pin : null);
     } else {
       const u = all[id];
-      if (!u || (await hashPin(u.pseudo, pin, u.salt)) !== u.hash) return err("Pseudo ou code incorrect.");
-      await enter(u.pseudo);
+      if (u && (await hashPin(u.pseudo, pin, u.salt)) === u.hash){ await enter(u.pseudo, pin); return; }
+      /* inconnu sur cet appareil (ou code changé ailleurs) : on essaie le compte en ligne */
+      const r = await cloudCall("ote_login", { p_pseudo:pseudo, p_code:pin });
+      if (r && r.ok){
+        const nom = r.pseudo || pseudo, salt = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        all[id] = { pseudo:nom, salt, hash: await hashPin(nom, pin, salt), created: u ? u.created : todayStr() };
+        writeUsers(all);
+        await enter(nom, pin);
+        return;
+      }
+      if (r && r.error === "compte_verrouille") return err("Trop d’essais : réessaie dans 15 minutes.");
+      if (!r && !u) return err("Compte introuvable sur cet appareil et connexion impossible pour le chercher en ligne.");
+      return err("Pseudo ou code incorrect.");
     }
   });
 }
