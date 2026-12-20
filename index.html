@@ -2068,6 +2068,7 @@ function renderProf(){
       <h3>👤 Compte</h3>
       <p class="soft">Connecté en tant que <b>${esc(currentUser || "Invité")}</b>. Ta progression est liée à ce compte.</p>
       <button class="btn-duo white wide" id="logout" style="margin-top:12px">Se déconnecter</button>
+      <button class="btn-duo white wide" id="chgpin" style="margin-top:10px">Changer mon code</button>
     </div>
     ${playersHTML()}
 
@@ -2105,6 +2106,7 @@ function renderProf(){
     </div>`;
 
   app.querySelector("#logout").addEventListener("click", logout);
+  app.querySelector("#chgpin").addEventListener("click", changePinModal);
   app.querySelector("#goalsel").addEventListener("change", e => { state.goal = Number(e.target.value); saveState(); });
   app.querySelector("#sw-sound").addEventListener("click", () => { state.sound = !state.sound; saveState(); renderProf(); refreshStats(); });
   const swt = app.querySelector("#sw-tts");
@@ -2191,6 +2193,35 @@ async function enter(pseudo){
   goTab("path");
   maybeResume();
 }
+function changePinModal(){
+  const m = document.createElement("div");
+  m.className = "overlay";
+  const champ = (id, ph) => `<input id="${id}" class="search" type="password" inputmode="numeric" maxlength="4" placeholder="${ph}" aria-label="${ph}" style="margin-bottom:10px;text-align:center">`;
+  m.innerHTML = `
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="m">🔑</div>
+      <h3>Changer mon code</h3>
+      ${champ("p-old","Code actuel")}${champ("p-new","Nouveau code (4 chiffres)")}
+      <div class="auth-err" id="p-err" role="alert"></div>
+      <div class="btns">
+        <button class="btn-duo" id="ok">Enregistrer</button>
+        <button class="btn-duo white" id="no">Annuler</button>
+      </div>
+    </div>`;
+  document.body.appendChild(m);
+  const err = t => { m.querySelector("#p-err").textContent = t; };
+  m.querySelector("#no").addEventListener("click", () => m.remove());
+  m.querySelector("#ok").addEventListener("click", async () => {
+    const all = readUsers(), u = all[(currentUser || "").toLowerCase()];
+    const ancien = m.querySelector("#p-old").value, nouveau = m.querySelector("#p-new").value;
+    if (!u) return err("Aucun compte connecté.");
+    if (!/^\d{4}$/.test(nouveau)) return err("Le nouveau code doit contenir 4 chiffres.");
+    if ((await hashPin(u.pseudo, ancien, u.salt)) !== u.hash) return err("Le code actuel est incorrect.");
+    u.hash = await hashPin(u.pseudo, nouveau, u.salt);
+    writeUsers(all); m.remove();
+    infoModal("✅","Code modifié","Utilise ton nouveau code à la prochaine connexion.");
+  });
+}
 function logout(){
   flushSave();
   lsDel(SESSION_KEY);
@@ -2219,12 +2250,41 @@ function showAuth(mode){
       <div class="auth-err" id="a-err" role="alert"></div>
       <button class="btn-duo wide" type="submit" style="margin-top:6px">${reg ? "Créer mon compte" : "Me connecter"}</button>
       <button class="auth-switch" type="button" id="a-switch">${reg ? "J’ai déjà un compte" : "Créer un nouveau compte"}</button>
+      ${reg ? "" : `<button class="auth-switch" type="button" id="a-forgot" style="display:block;margin:6px auto 0">Code oublié ?</button>`}
       <p class="soft" style="margin-top:14px;font-size:.8rem">Les comptes sont gardés dans ce navigateur, sur cet appareil. Pour changer d’appareil, utilise l’export dans Profil.</p>
     </form>`;
   document.body.appendChild(ov);
   const err = msg => { ov.querySelector("#a-err").textContent = msg; };
   ov.querySelector("#a-switch").addEventListener("click", () => showAuth(reg ? "login" : "register"));
   ov.querySelector("#a-pseudo").focus();
+  const oubli = ov.querySelector("#a-forgot");
+  if (oubli) oubli.addEventListener("click", () => {
+    const pseudo = ov.querySelector("#a-pseudo").value.trim();
+    const u = readUsers()[pseudo.toLowerCase()];
+    if (!u) return err("Saisis d’abord ton pseudo, puis touche « Code oublié ? ».");
+    const m = document.createElement("div");
+    m.className = "overlay"; m.style.zIndex = 90;
+    m.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="m">🔑</div>
+        <h3>Code oublié ?</h3>
+        <p>Il n’existe aucun moyen de retrouver un code, car rien n’est envoyé sur un serveur. Tu peux supprimer le compte « ${esc(u.pseudo)} » <b>et sa progression</b> pour le recréer avec un nouveau code.</p>
+        <div class="btns">
+          <button class="btn-duo white" id="no">Annuler</button>
+          <button class="btn-duo red" id="yes">Supprimer ce compte</button>
+        </div>
+      </div>`;
+    document.body.appendChild(m);
+    m.querySelector("#no").addEventListener("click", () => m.remove());
+    m.querySelector("#yes").addEventListener("click", () => {
+      const all = readUsers(); delete all[u.pseudo.toLowerCase()]; writeUsers(all);
+      lsDel(userKey(u.pseudo));
+      if (lsGet(SESSION_KEY) && lsGet(SESSION_KEY).toLowerCase() === u.pseudo.toLowerCase()) lsDel(SESSION_KEY);
+      m.remove(); showAuth("register");
+      document.getElementById("a-pseudo").value = u.pseudo;
+      document.getElementById("a-pin").focus();
+    });
+  });
   ov.querySelector("form").addEventListener("submit", async e => {
     e.preventDefault();
     const pseudo = ov.querySelector("#a-pseudo").value.trim();
