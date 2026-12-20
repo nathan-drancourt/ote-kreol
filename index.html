@@ -705,6 +705,52 @@ SECTIONS.forEach((sec, si) => {
 const ALLW = SECTIONS.flatMap(s => s.units.filter(u => !u.gram).flatMap(u => u.lessons.flat()));
 const TILE_POOL = ALLW.map(w => w.kr).filter(k => !k.includes(" ") && !k.includes("…"));
 
+/* ---------------- PARCOURS SANS FIN ----------------
+   Après le Gran Final, le parcours continue par chapitres générés : 3 leçons de mots, 1 leçon de grammaire
+   et 1 bilan, à l'infini. Les mots sont tirés à chaque lancement (les mots faibles reviennent en priorité).
+   Aucun vocabulaire nouveau : on réutilise les mots du dictionnaire. */
+const STATIC_LEN = LESSONS.length;
+const INF = [];                                   /* chapitres sans fin déjà ajoutés */
+const INF_COULEURS = SECTIONS.map(s => ({ color:s.color, dark:s.dark }));
+function resetInfini(){ LESSONS.length = STATIC_LEN; INF.length = 0; }
+function addInfChapter(){
+  const n = INF.length + 1, c = INF_COULEURS[(n - 1) % INF_COULEURS.length];
+  const mk = (nom, emoji) => ({ nom, emoji, color:c.color, dark:c.dark });
+  const debut = LESSONS.length;
+  LESSONS.push({ id:"inf" + n + "l1", dyn:true, kind:"mix",     n, num:1, unit:mk("Mots mélangés", "🔀") });
+  LESSONS.push({ id:"inf" + n + "l2", dyn:true, kind:"faibles", n, num:2, unit:mk("Mots à renforcer", "💪") });
+  LESSONS.push({ id:"inf" + n + "l3", dyn:true, kind:"gram",    n, gram:true, unit:mk("Gramèr", "📐") });
+  LESSONS.push({ id:"inf" + n + "l4", dyn:true, kind:"mix",     n, num:4, unit:mk("Mots mélangés", "🔀") });
+  LESSONS.push({ id:"inf" + n + "boss", dyn:true, kind:"boss", boss:true, n, unit:{ ...BOSS_STYLE, nom:"Bilan ∞ " + n, emoji:"⭐" } });
+  INF.push({ n, debut, color:c.color, dark:c.dark });
+}
+/* Garde toujours au moins un chapitre d'avance une fois le Gran Final terminé */
+function ensureInfini(){
+  let cur = currentIdx();
+  if (cur !== -1 && cur < STATIC_LEN) return;
+  while (cur === -1 || !INF.length || cur >= INF[INF.length-1].debut){
+    addInfChapter();
+    cur = currentIdx();
+  }
+}
+function tirerMots(nb, faiblesDabord){
+  const faibles = faiblesDabord ? ALLW.filter(w => { const s = state.words[w.kr]; return !s || s.s < 4; }) : [];
+  const src = faibles.length >= nb ? faibles : ALLW;
+  return shuffle(src).slice(0, nb);
+}
+function exercicesInfinis(lesson){
+  const n = lesson.n;
+  if (lesson.kind === "gram"){
+    const fills = shuffle(GRAM_UNITS.flatMap(u => u.fills || [])).slice(0, Math.min(8, 5 + Math.floor(n / 3)));
+    const types = shuffle(GRAM_UNITS.flatMap(u => u.types || [])).slice(0, 2);
+    return shuffle([...fills.map(f => ({ k:"fill", f })), ...types.map(t => ({ k:"type", w:t }))]);
+  }
+  if (lesson.kind === "boss"){
+    return buildWordExercises(tirerMots(Math.min(14, 10 + Math.floor(n / 2)), true), ALLW, { maxListen: ttsOn() ? 2 : 0 });
+  }
+  return buildWordExercises(tirerMots(Math.min(10, 6 + Math.floor(n / 2)), lesson.kind === "faibles"), ALLW);
+}
+
 /* ---------------- ÉTAT + SAUVEGARDE ---------------- */
 const KEY_BASE = "otekreol-full-v1";
 let KEY = KEY_BASE;            /* devient « otekreol-full-v1:pseudo » une fois connecté */
@@ -997,6 +1043,7 @@ function goalCardHTML(){
 }
 
 function renderPath(){
+  ensureInfini();
   const cur = currentIdx();
   let html = goalCardHTML() + `
     <div class="mascot-hello">
@@ -1027,6 +1074,19 @@ function renderPath(){
     /* nœud bilan de section */
     html += `<div class="path-seg">` + nodeHTML(LESSONS[li], li, flatIdx, cur) + `</div>`;
     li++; flatIdx++;
+  }
+
+  /* chapitres sans fin, après le Gran Final */
+  for (const ch of INF){
+    html += `
+      <div class="sec-banner" style="--sc:${ch.color};--sd:${ch.dark}">
+        <div class="s-eyebrow">CHAPITRE ${ch.n} · ♾️</div>
+        <h2>Parcours sans fin</h2>
+        <div class="s-fr">Révisions et défis renouvelés à chaque tour</div>
+      </div>
+      <div class="path-seg">`;
+    for (let k = 0; k < 5; k++){ html += nodeHTML(LESSONS[li], li, flatIdx, cur); li++; flatIdx++; }
+    html += `</div>`;
   }
 
   app.innerHTML = html;
@@ -1094,6 +1154,7 @@ function buildWordExercises(words, optPool, opts){
 }
 
 function buildLessonExercises(lesson){
+  if (lesson.dyn) return exercicesInfinis(lesson);
   if (lesson.gram){
     const u = lesson.unit;
     const exs = u.fills.map(f => ({ k:"fill", f }));
@@ -1130,7 +1191,7 @@ function lessonCfg(lesson, replay){
 function launchLesson(lesson, replay){
   const cfg = lessonCfg(lesson, replay);
   cfg.exercises = buildLessonExercises(lesson);
-  if (lesson.gram && !replay) showTip(lesson.unit.tip, () => runSession(cfg));
+  if (lesson.gram && !replay && lesson.unit.tip) showTip(lesson.unit.tip, () => runSession(cfg));
   else runSession(cfg);
 }
 
@@ -2048,7 +2109,7 @@ function renderProf(){
       <div class="statbox"><b>🔥 ${state.streak.count}</b><span>Série (jours)</span></div>
       <div class="statbox"><b>⚡ ${state.xp}</b><span>XP total</span></div>
       <div class="statbox"><b>📚 ${learnedCount()}</b><span>Mots maîtrisés</span></div>
-      <div class="statbox"><b>⭐ ${doneCount()}/${LESSONS.length}</b><span>Leçons finies</span></div>
+      <div class="statbox"><b>⭐ ${INF.length ? doneCount() + " ♾️" : doneCount() + "/" + LESSONS.length}</b><span>Leçons finies</span></div>
       <div class="statbox"><b>🎯 ${acc}%</b><span>Précision</span></div>
     </div>
 
@@ -2188,6 +2249,7 @@ async function enter(pseudo){
   lsSet(SESSION_KEY, pseudo);
   state = freshState();
   await loadState();
+  resetInfini();                   /* les chapitres sans fin dépendent de la progression du compte */
   const ov = document.getElementById("auth"); if (ov) ov.remove();
   refreshStats();
   goTab("path");
